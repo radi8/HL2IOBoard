@@ -1,0 +1,158 @@
+// Firmware module for the Hermes-Lite 2 N2ADR IO Board.
+// Implements discovery and tuning control for the N7DDC ATU-100 antenna tuner.
+//
+// Register REG_ANTENNA_TUNER values:
+//    Write 1: Start a tune cycle (pulls TUNE/RB0 low for 300 ms)
+//    Write 2: Select bypass / reset mode (pulls TUNE/RB0 low for 100 ms)
+//    Write 3: Host interrogation for tuner presence (sets REG_FAULT = 0x01 present, 0x02 absent)
+//    Read 0x00: Successful completion / Idle
+//    Read 0xEE: ATU-100 /Tx_req is active (LOW) — host must send CW RF carrier (> 5W)
+//    Read >= 0xF0: Failure (0xFA = /Tx_req not high at start, 0xFB = no /Tx_req response, 0xFD = timeout)
+
+enum Atu100PresenceState {
+	PRESENCE_SETTLING,
+	PRESENCE_CHECK,
+	PRESENCE_DONE,
+};
+
+void Atu100(uint8_t ATU_START, uint8_t ATU_TX_REQ)
+{
+	uint8_t reg;
+	static int settled = 0;
+	static uint8_t state_antenna_tuner = 0;
+	static uint8_t settling_time = 100;	// Give the ATU-100 PIC16F1938 time to boot up (ms)
+	static Atu100PresenceState presence_state = PRESENCE_SETTLING;
+	static absolute_time_t tuner_time0 = get_absolute_time();	// Start timer
+
+	// Non-blocking power-up discovery check for ATU-100 presence.
+	if (tuner_present == 0xFF) { // Declared as extern uint8_t
+		switch (presence_state) {
+			case PRESENCE_SETTLING:
+				// Give the ATU-100 hardware and power rails a chance to settle.
+				settled = absolute_time_diff_us(tuner_time0, get_absolute_time()) / 1000;
+				if (settled >= settling_time) {
+					Serial.print("ATU-100 settled time = "); Serial.println(settled);
+					presence_state = PRESENCE_CHECK;
+				}
+				break;
+
+			case PRESENCE_CHECK:
+				// ATU-100 holds /Tx_req HIGH (+5V) when powered on and idle.
+				// With a pull-down on ATU_TX_REQ, reading 1 confirms the tuner is connected.
+				if (gpio_get(ATU_TX_REQ) == 1) {
+					tuner_present = 1;
+					Serial.println("ATU-100 discovered (/Tx_req is HIGH)");
+				}
+				else {
+					tuner_present = 0;
+					Serial.println("ATU-100 not detected (/Tx_req is LOW)");
+				}
+				presence_state = PRESENCE_DONE;
+				break;
+
+			case PRESENCE_DONE:
+				break;
+		}	// End of switch statement
+		gpio_set_dir(GPIO05_OD1, GPIO_IN);	// Set CN8 back to open collector to stop TX inhibit
+		return;
+	} /////////////////// End of discovery process /////////////////////////
+
+	// Timeout safety:
+	// Ensure the tuner does not remain in an active state indefinitely.
+	// If the tuner has been in any active state for 4000 ms (4 seconds), abort.
+	if (state_antenna_tuner && absolute_time_diff_us(tuner_time0, get_absolute_time()) / 1000 >= 4000) {
+		gpio_put(ATU_START, 0);				// Deassert START signal to abort
+		state_antenna_tuner = 0;			// Reset state machine
+		Registers[REG_ANTENNA_TUNER] = 0xFD;		// Indicate timeout failure to host
+		gpio_set_dir(GPIO05_OD1, GPIO_IN);		// Ensure CN8 is open collector
+	}
+
+	switch (state_antenna_tuner) {
+
+	case 0:		// Check the I2C register: 1 = start tuning, 2 = bypass/reset, 3 = check tuner presence.
+			// Resting/default state waiting for the host to write to REG_ANTENNA_TUNER.
+		reg = Registers[REG_ANTENNA_TUNER];
+		if (reg == 1 || reg == 2 || reg == 3) {
+			state_antenna_tuner = reg;		// Go to state 1, 2 or 3
+			tuner_time0 = get_absolute_time();	// Start timer
+		}
+		break;
+
+	case 1:		// Host wrote 1: Starting state for tuning.
+		if (gpio_get(ATU_TX_REQ) == 0) {		// Tuner disconnected, unpowered, or already busy
+			state_antenna_tuner = 0;		// Abort and return to idle
+			Registers[REG_ANTENNA_TUNER] = 0xFA;	// Indicate failure (/Tx_req not high)
+		}
+		else {
+			gpio_put(ATU_START, 1);					// Assert START (pulls RB0 low)
+			state_antenna_tuner = 5;				// Go to 300 ms START hold state
+			Registers[REG_ANTENNA_TUNER] = state_antenna_tuner;	// Notify host
+		}
+		break;
+
+	case 2:		// Host wrote 2: Starting state for bypass / reset mode.
+		gpio_put(ATU_START, 1);					// Begin short reset pulse (< 250 ms)
+		state_antenna_tuner = 4;				// Go to pulse delay state
+		Registers[REG_ANTENNA_TUNER] = state_antenna_tuner;	// Inform host
+		break;
+
+	case 3:		// Interrogate for present or absent tuner.
+			// Registers[REG_FAULT] = 0x01 if tuner_present = 1, 0x02 if tuner_present = 0.
+		if (tuner_present) {
+			Registers[REG_FAULT] = 0x01;
+		}
+		else {
+			Registers[REG_FAULT] = 0x02;
+		}
+		state_antenna_tuner = 0;
+		Registers[REG_ANTENNA_TUNER] = 0;
+		break;
+
+	case 4:		// Bypass / Reset mode: Hold START for 100 ms (< 250 ms clears ATU-100 relays).
+		if (absolute_time_diff_us(tuner_time0, get_absolute_time()) / 1000 >= 100) {
+			gpio_put(ATU_START, 0);			// Complete the reset/bypass pulse
+			state_antenna_tuner = 0;		// Return to idle
+			Registers[REG_ANTENNA_TUNER] = 0;	// Report success to host
+		}
+		break;
+
+	case 5:		// Tuning: Hold START asserted for 300 ms (> 250 ms triggers ATU-100 tune mode).
+		if (absolute_time_diff_us(tuner_time0, get_absolute_time()) / 1000 >= 300) {
+			gpio_put(ATU_START, 0);			// Release START
+			tuner_time0 = get_absolute_time();	// Reset timer for /Tx_req response wait
+			state_antenna_tuner = 6;		// Proceed to /Tx_req wait state
+			Registers[REG_ANTENNA_TUNER] = state_antenna_tuner;
+		}
+		break;
+
+	case 6:		// Tuning: Wait up to 600 ms for ATU-100 to pull /Tx_req LOW.
+		if (gpio_get(ATU_TX_REQ) == 0) {
+			state_antenna_tuner = 7;		// Proceed to tune completion wait
+			Registers[REG_ANTENNA_TUNER] = 0xEE;	// Instruct host to begin CW Tx (> 5 watts)
+			tuner_time0 = get_absolute_time();	// Reset timer for active tune timeout
+		}
+		else if (absolute_time_diff_us(tuner_time0, get_absolute_time()) / 1000 >= 600) {
+			gpio_put(ATU_START, 0);			// Abort
+			state_antenna_tuner = 0;
+			Registers[REG_ANTENNA_TUNER] = 0xFB;	// Report timeout with no /Tx_req received
+		}
+		break;
+
+	case 7:		// Tuning: Wait for /Tx_req to return HIGH (tuning complete or aborted).
+		if (gpio_get(ATU_TX_REQ) == 1) {
+			state_antenna_tuner = 8;				// Proceed to post-tune settling
+			Registers[REG_ANTENNA_TUNER] = state_antenna_tuner;	// Radio should stop CW Tx
+			gpio_set_dir(GPIO05_OD1, GPIO_OUT);			// Pull CN8 low to stop TX on piHPSDR
+			tuner_time0 = get_absolute_time();			// Start 60 ms settling window
+		}
+		break;
+
+	case 8:		// Post-tune settling: Hold CN8 inhibit briefly while SDR software unkeys.
+		if (absolute_time_diff_us(tuner_time0, get_absolute_time()) / 1000 >= 60) {
+			state_antenna_tuner = 0;		// Return to idle
+			Registers[REG_ANTENNA_TUNER] = 0;	// Report completion to host
+			gpio_set_dir(GPIO05_OD1, GPIO_IN);	// Set CN8 back to open collector
+		}
+		break;
+	}
+}
