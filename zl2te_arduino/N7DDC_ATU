@@ -1,5 +1,8 @@
-// Firmware module for the Hermes-Lite 2 N2ADR IO Board.
-// Implements discovery and tuning control for the N7DDC ATU-100 antenna tuner.
+// This implements an N7DDC ATU-100 antenna tuner for the Hermes Lite 2 IO board.
+// Discovery checks if /Tx_req (RA6 on Extended, RA3 on Mini) is HIGH when idle.
+// Ensure ATU_TX_REQ has a weak pull-down (gpio_pull_down) and 5V-to-3.3V level protection.
+//
+// See Wiki for implementation details
 //
 // Register REG_ANTENNA_TUNER values:
 //    Write 1: Start a tune cycle (pulls TUNE/RB0 low for 300 ms)
