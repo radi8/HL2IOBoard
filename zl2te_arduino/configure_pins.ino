@@ -5,7 +5,7 @@
 //#include "hl2ioboard.h"
 
 // unused pins:
-//gpio_init(GPIO05_xxx);
+// None
 
 // Configure all pins on the Pico. If use_uart1, use the UART on J4 pin1 and J8 pin 1.
 // If use_pwm4a, use pulse width modulation on J4 pin 8. This must be set in order to use ft817_band_volts().
@@ -23,6 +23,15 @@ void configure_pins(bool use_uart1, bool use_pwm4a) {
   adc_gpio_init(GPIO26_ADC0);
   adc_gpio_init(GPIO27_ADC1);
   adc_gpio_init(GPIO28_ADC2);
+
+  // configure open drain pin - This is a fudge to emulate Open Drain.
+  gpio_init(GPIO05_OD1);
+  // Pre-set the output value to LOW. 
+  // This ensures that whenever you switch to GPIO_OUT, it immediately sinks to ground.
+  gpio_put(GPIO05_OD1, 0);
+  // Set to OPEN (High-Impedance / "Logic 1") - the default idle case
+  // Internal state remains '0', but since it's an input, it floats.
+  gpio_set_dir(GPIO05_OD1, GPIO_IN);
 
   // configure input pins
   gpio_init(GPIO17_In1);

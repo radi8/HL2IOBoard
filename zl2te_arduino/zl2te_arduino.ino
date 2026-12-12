@@ -11,6 +11,8 @@
 // These are the major and minor version numbers for firmware. You must set these.
 uint8_t firmware_version_major = 7;
 uint8_t firmware_version_minor = 9;
+uint8_t tuner_present = 0xFF;
+
 
 //#define DEBUG_I2C
 
@@ -37,7 +39,7 @@ void setup() {
 }
 
 void loop() {               // Wait for something to happen
-  int input = 0;
+ // int input = 0;
 
   sleep_ms(1);  // This sets the polling frequency.
 #ifdef DEBUG_I2C
@@ -48,7 +50,7 @@ void loop() {               // Wait for something to happen
 #endif
   // Control the Icom AH-4 antenna tuner.
   // Assume the START line is on J4 pin 7 and the KEY line is on J8 pin 2.
-  IcomAh4(GPIO22_Out7, GPIO18_In2);
+  IcomAh4(GPIO09_Out7, GPIO18_In2);
   // Poll for a changed Tx band, Rx band and T/R change
   change_band = false;
   is_rx = gpio_get(GPIO13_EXTTR);  // true for receive, false for transmit
